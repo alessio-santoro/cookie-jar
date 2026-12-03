@@ -12,22 +12,28 @@ const {
   COOKIEJAR_LOOPBACK_TOOL: loopbackTool,
   COOKIEJAR_LOOPBACK_ARGS: loopbackArgsText,
   COOKIEJAR_UNSHARE_PATH: unsharePath,
+  COOKIEJAR_BROWSER_NAMESPACE_ARGS: browserNamespaceArgsText,
 } = process.env
 
 if (!browserPath || !bridgePath || !proxySocketPath
-  || !controlSocketPath || !loopbackTool || !loopbackArgsText || !unsharePath) {
+  || !controlSocketPath || !loopbackTool || !loopbackArgsText || !unsharePath
+  || !browserNamespaceArgsText) {
   throw new Error('The isolated browser launch configuration is incomplete.')
 }
 
 let loopbackArgs
+let browserNamespaceArgs
 try {
   loopbackArgs = JSON.parse(loopbackArgsText)
+  browserNamespaceArgs = JSON.parse(browserNamespaceArgsText)
 } catch {
-  throw new Error('The isolated browser loopback configuration is invalid.')
+  throw new Error('The isolated browser namespace configuration is invalid.')
 }
 if (!Array.isArray(loopbackArgs)
-  || !loopbackArgs.every((argument) => typeof argument === 'string')) {
-  throw new Error('The isolated browser loopback configuration is invalid.')
+  || !loopbackArgs.every((argument) => typeof argument === 'string')
+  || !Array.isArray(browserNamespaceArgs)
+  || !browserNamespaceArgs.every((argument) => typeof argument === 'string')) {
+  throw new Error('The isolated browser namespace configuration is invalid.')
 }
 
 const loopback = spawnSync(loopbackTool, loopbackArgs, {
@@ -118,9 +124,7 @@ try {
   }
 
   browser = spawn(unsharePath, [
-    '--user',
-    '--map-user',
-    '1000',
+    ...browserNamespaceArgs,
     '--',
     browserPath,
     ...args,

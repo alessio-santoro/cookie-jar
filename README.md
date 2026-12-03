@@ -13,6 +13,8 @@ compliance.
 - npm
 - Linux with `unshare` and either `ip` or BusyBox, plus user/network namespaces
   enabled for the current user.
+- A C compiler and static C library when running `npm run build`; the build
+  creates the small static namespace helper packaged with the Vercel API.
 - A host security policy that permits Chromium's own sandbox namespaces.
 
 No Java, Maven, TypeScript, Vercel account, or separate browser download is
@@ -297,9 +299,11 @@ this host has not passed the real Chromium sandbox gate.
 
 The scanner's Vercel preview exposes `GET /api/readiness` behind Vercel
 deployment protection. It reports booleans for Linux support, required
-namespace tools, user/network namespace creation, and loopback setup; it does
-not return executable paths, environment values, or raw errors. The endpoint
-exists only when both `VERCEL=1` and `VERCEL_ENV=preview`, accepts no audit
+namespace tools, user/network namespace creation, and loopback setup. The API
+bundle includes a static helper for those operations, so readiness tests the
+runtime rather than relying on utilities installed in the Function image. The
+endpoint does not return executable paths, environment values, or raw errors;
+it exists only when both `VERCEL=1` and `VERCEL_ENV=preview`, accepts no audit
 requests, and returns 503 when any required namespace check is unavailable.
 This check does not prove Chromium sandbox support, egress isolation, or
 deployment resource limits.
@@ -312,16 +316,18 @@ pass.
 
 Current protected preview: deployment `dpl_9Jpjb7CiKJ1uTkjyiwSj5qyuCSJB` is
 protected by Vercel Authentication. Unauthenticated requests are blocked. An
-authenticated readiness check returned `available: false`: Linux is present,
-but the required namespace tools are unavailable, so namespace creation and
-loopback setup could not be verified. The audit API therefore returns
-`BROWSER_NETWORK_UNAVAILABLE` without starting a browser. This is a deployment
-blocker, not a reason to weaken isolation.
+authenticated readiness check before the bundled helper was added returned
+`available: false`: Linux was present, but namespace tools were unavailable.
+The branch now packages a static helper and tests namespace creation and
+loopback setup directly; that revised bundle has not yet been deployed, so the
+Vercel runtime result remains unverified. Until the protected preview reports
+all checks available and the browser gates pass, the audit API must remain
+unavailable.
 
-**Decision: NO-GO for Vercel live audits.** Keep live checks unavailable and
-the preview protected. Do not promote production or enable public destinations.
-The deployed network-boundary, Chromium-sandbox, successful-audit, and resource
-gates remain incomplete because the namespace prerequisites are unavailable.
+**Decision: NO-GO for Vercel live audits pending re-verification.** Keep live
+checks unavailable and the preview protected. Do not promote production or
+enable public destinations. The deployed network-boundary, Chromium-sandbox,
+successful-audit, and resource gates remain incomplete.
 
 Remaining gates include deployed network-boundary and Chromium-sandbox proof,
 actual packaged function size and dependency inclusion, successful fixture

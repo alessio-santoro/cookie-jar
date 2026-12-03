@@ -72,6 +72,87 @@ test('keeps namespace details unavailable when the required tools are missing', 
   })
 })
 
+test('reports bundled namespace tools separately from denied namespace operations', () => {
+  const checks = getBrowserNetworkReadiness({
+    platform: 'linux',
+    findCommand: () => null,
+    namespaceHelper: '/bundle/namespace-helper',
+    runCommand: (command, args) => {
+      assert.equal(command, '/bundle/namespace-helper')
+      assert.deepEqual(args, ['--probe'])
+      return {
+        status: 1,
+        stderr: 'COOKIEJAR_NS_ERROR=network_namespace:1\n',
+      }
+    },
+  })
+
+  assert.deepEqual(checks, {
+    linux: true,
+    namespaceTools: true,
+    userNetworkNamespace: false,
+    loopbackSetup: false,
+  })
+})
+
+test('does not report bundled tools available when the helper cannot execute', () => {
+  const checks = getBrowserNetworkReadiness({
+    platform: 'linux',
+    findCommand: () => null,
+    namespaceHelper: '/bundle/namespace-helper',
+    runCommand: () => ({
+      error: Object.assign(new Error('Exec format error'), { code: 'ENOEXEC' }),
+      status: null,
+      stderr: '',
+    }),
+  })
+
+  assert.deepEqual(checks, {
+    linux: true,
+    namespaceTools: false,
+    userNetworkNamespace: false,
+    loopbackSetup: false,
+  })
+})
+
+test('reports loopback failure after successful namespace creation', () => {
+  const checks = getBrowserNetworkReadiness({
+    platform: 'linux',
+    findCommand: () => null,
+    namespaceHelper: '/bundle/namespace-helper',
+    runCommand: () => ({
+      status: 1,
+      stderr: 'COOKIEJAR_NS_ERROR=loopback_setup:1\n',
+    }),
+  })
+
+  assert.deepEqual(checks, {
+    linux: true,
+    namespaceTools: true,
+    userNetworkNamespace: true,
+    loopbackSetup: false,
+  })
+})
+
+test('fails readiness if the isolated namespace has an external interface or route', () => {
+  const checks = getBrowserNetworkReadiness({
+    platform: 'linux',
+    findCommand: () => null,
+    namespaceHelper: '/bundle/namespace-helper',
+    runCommand: () => ({
+      status: 1,
+      stderr: 'COOKIEJAR_NS_ERROR=interfaces:101\n',
+    }),
+  })
+
+  assert.deepEqual(checks, {
+    linux: true,
+    namespaceTools: true,
+    userNetworkNamespace: false,
+    loopbackSetup: true,
+  })
+})
+
 test('serves readiness only in a Vercel preview and returns no environment details', () => {
   let inspections = 0
   const handler = createReadinessHandler({

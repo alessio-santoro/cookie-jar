@@ -33,7 +33,7 @@ test('launches packaged Chromium within the isolated network boundary', {
     try {
       browser = await playwright.launch({
         executablePath: boundary.executablePath,
-        args: chromium.args,
+        args: [...chromium.args, '--enable-automation'],
         env: boundary.environment,
         headless: true,
       })
