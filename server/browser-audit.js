@@ -9,7 +9,11 @@ import {
 } from './browser-admission.js'
 import { createBrowserEnvironment } from './browser-environment.js'
 import { createBrowserNetworkBoundary } from './browser-network.js'
-import { DestinationPolicyError, validatePublicTarget } from './destination-policy.js'
+import {
+  DestinationPolicyError,
+  normalizeAuditTarget,
+  validatePublicTarget,
+} from './destination-policy.js'
 
 const OBSERVATION = Object.freeze({
   navigationTimeoutMs: 20000,
@@ -59,19 +63,31 @@ async function captureAudit(url, {
   signal,
   createNetworkBoundary,
   launchBrowser,
+  getChromiumPath,
   validateTarget,
+  environment,
 }) {
   const started = performance.now()
+  const previewFixtureUrl = getPreviewFixtureUrl(environment)
+  if (previewFixtureUrl && url !== previewFixtureUrl) {
+    throw fixtureOnlyTarget()
+  }
+
   const requestedUrl = await validateTarget(url)
+  if (previewFixtureUrl && requestedUrl !== previewFixtureUrl) {
+    throw fixtureOnlyTarget()
+  }
   await waitForBrowserOperation(Promise.resolve(), signal)
 
-  const browserPath = await waitForBrowserOperation(chromium.executablePath(), signal)
+  const browserPath = await waitForBrowserOperation(getChromiumPath(), signal)
   const network = await createNetworkBoundary({
     chromiumPath: browserPath,
-    environment: createBrowserEnvironment(process.env),
+    environment: createBrowserEnvironment(environment),
+    allowedOrigin: previewFixtureUrl ? new URL(previewFixtureUrl).origin : undefined,
   })
   let browser
   let context
+  let blockedPreviewRequests = 0
 
   try {
     await waitForBrowserOperation(Promise.resolve(), signal)
@@ -105,6 +121,20 @@ async function captureAudit(url, {
       viewport: { width: 1280, height: 800 },
       serviceWorkers: 'block',
     })
+    if (previewFixtureUrl) {
+      await waitForBrowserOperation(context.route('**/*', async (route) => {
+        if (route.request().url() === previewFixtureUrl) {
+          await route.continue()
+        } else {
+          blockedPreviewRequests += 1
+          await route.abort()
+        }
+      }), signal)
+      await waitForBrowserOperation(context.routeWebSocket('**/*', (socket) => {
+        blockedPreviewRequests += 1
+        socket.close()
+      }), signal)
+    }
     await waitForBrowserOperation(Promise.resolve(), signal)
     const page = await context.newPage()
     const popupPages = new Set()
@@ -178,6 +208,9 @@ async function captureAudit(url, {
     if (rejectedRequests.length > 0) {
       warnings.push('One or more browser subrequests were blocked by destination protections.')
     }
+    if (blockedPreviewRequests > 0) {
+      warnings.push('One or more requests outside the readiness fixture URL were blocked.')
+    }
     const classified = classifyCookies(
       await waitForBrowserOperation(context.cookies(), signal),
     )
@@ -206,22 +239,60 @@ async function captureAudit(url, {
   }
 }
 
+function getPreviewFixtureUrl(environment) {
+  if (environment.VERCEL_ENV !== 'preview') return null
+
+  const configuredUrl = environment.COOKIEJAR_PREVIEW_FIXTURE_URL
+  try {
+    const normalizedUrl = normalizeAuditTarget(configuredUrl)
+    const parsedUrl = new URL(normalizedUrl)
+    if (normalizedUrl !== configuredUrl
+      || parsedUrl.protocol !== 'https:'
+      || parsedUrl.search) {
+      throw new TypeError('The fixture URL must be canonical HTTPS without a query string.')
+    }
+    return normalizedUrl
+  } catch {
+    throw new BrowserAuditError(
+      503,
+      'BROWSER_RUNTIME_UNAVAILABLE',
+      'Live website checks are unavailable because the preview fixture is not configured.',
+    )
+  }
+}
+
+function fixtureOnlyTarget() {
+  return new DestinationPolicyError(
+    'UNSAFE_TARGET',
+    'The protected preview accepts only its configured fixture URL.',
+  )
+}
+
 export function createBrowserAuditExecutor({
   createNetworkBoundary = createBrowserNetworkBoundary,
   launchBrowser = (options) => playwright.launch(options),
+  getChromiumPath = () => chromium.executablePath(),
   validateTarget = validatePublicTarget,
+  environment = process.env,
 } = {}) {
   if (typeof createNetworkBoundary !== 'function'
     || typeof launchBrowser !== 'function'
+    || typeof getChromiumPath !== 'function'
     || typeof validateTarget !== 'function') {
     throw new TypeError('Browser audit dependencies must be functions.')
+  }
+  if (environment === null || typeof environment !== 'object'
+    || Array.isArray(environment)) {
+    throw new TypeError('environment must be an environment object.')
   }
 
   const admitted = createBrowserAdmission((url, options) => captureAudit(url, {
     ...options,
     createNetworkBoundary,
     launchBrowser,
+    getChromiumPath,
     validateTarget,
+    environment,
   }))
 
   return async function executeBrowserAudit(url, _requestId, options = {}) {

@@ -92,6 +92,39 @@ test('rejects private targets before launching the browser', async () => {
   assert.equal('outcome' in body, false)
 })
 
+test('rejects non-fixture URLs in a Vercel preview before validation or browser startup', async () => {
+  let validationCalls = 0
+  let boundaryCalls = 0
+  const executor = createBrowserAuditExecutor({
+    environment: {
+      VERCEL_ENV: 'preview',
+      COOKIEJAR_PREVIEW_FIXTURE_URL: 'https://cookiejar-audit-fixture.vercel.app/',
+    },
+    validateTarget: async (url) => {
+      validationCalls += 1
+      return url
+    },
+    createNetworkBoundary: async () => {
+      boundaryCalls += 1
+      throw new Error('The browser boundary must not start for a non-fixture URL.')
+    },
+    getChromiumPath: async () => '/test/chromium',
+    launchBrowser: async () => {
+      throw new Error('The browser must not start for a non-fixture URL.')
+    },
+  })
+  const handler = createAuditHandler({
+    executeAudit: executor,
+    logger: { error() {} },
+  })
+  const response = await invokeAudit(handler, 'https://example.com/')
+
+  assert.equal(response.statusCode, 400)
+  assert.equal(JSON.parse(response.body).code, 'UNSAFE_TARGET')
+  assert.equal(validationCalls, 0)
+  assert.equal(boundaryCalls, 0)
+})
+
 test('documents the relative API path and rejects a private target', async () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
   assert.match(readme, /Browser code uses the relative path `\/api\/audit`/)

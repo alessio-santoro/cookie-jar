@@ -293,16 +293,40 @@ the API returns 503. The fixture spike does not demonstrate a sandboxed browser
 or safe arbitrary-URL scanning. The egress policy and namespace tests pass, but
 this host has not passed the real Chromium sandbox gate.
 
-### Optional future deployment verification
+### Protected-preview readiness endpoint
 
-Vercel has not been selected as a deployment target, so no account, project,
-plan, or preview is required for local development. If Vercel is selected later,
-verify it separately and record:
+The scanner's Vercel preview exposes `GET /api/readiness` behind Vercel
+deployment protection. It reports booleans for Linux support, required
+namespace tools, user/network namespace creation, and loopback setup; it does
+not return executable paths, environment values, or raw errors. The endpoint
+exists only when both `VERCEL=1` and `VERCEL_ENV=preview`, accepts no audit
+requests, and returns 503 when any required namespace check is unavailable.
+This check does not prove Chromium sandbox support, egress isolation, or
+deployment resource limits.
 
-- Protected Vercel preview and deployment identifier.
-- Actual packaged function size and deployed dependency inclusion.
-- Genuine cold/warm invocations, platform response size, startup, and memory.
-- The intended plan's confirmed resource limits and protected-preview settings.
+### Vercel deployment verification
+
+Vercel is the selected deployment target, but readiness remains unverified
+until the protected-preview browser, network, packaging, and resource gates
+pass.
+
+Current protected preview: deployment `dpl_9Jpjb7CiKJ1uTkjyiwSj5qyuCSJB` is
+protected by Vercel Authentication. Unauthenticated requests are blocked. An
+authenticated readiness check returned `available: false`: Linux is present,
+but the required namespace tools are unavailable, so namespace creation and
+loopback setup could not be verified. The audit API therefore returns
+`BROWSER_NETWORK_UNAVAILABLE` without starting a browser. This is a deployment
+blocker, not a reason to weaken isolation.
+
+**Decision: NO-GO for Vercel live audits.** Keep live checks unavailable and
+the preview protected. Do not promote production or enable public destinations.
+The deployed network-boundary, Chromium-sandbox, successful-audit, and resource
+gates remain incomplete because the namespace prerequisites are unavailable.
+
+Remaining gates include deployed network-boundary and Chromium-sandbox proof,
+actual packaged function size and dependency inclusion, successful fixture
+audits, genuine cold/warm startup and memory measurements, and confirmation
+against the intended plan's limits.
 
 Any deployed testing must remain fixture-only until the deployment's network and
 isolation gates pass. These deployment checks are separate from local fixture

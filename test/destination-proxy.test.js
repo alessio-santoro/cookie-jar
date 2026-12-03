@@ -9,7 +9,7 @@ import { createDestinationProxy } from '../server/destination-proxy.js'
 
 const PUBLIC_TEST_ADDRESS = '93.184.216.34'
 
-async function createFixture() {
+async function createFixture({ allowedOrigin } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'cookiejar-proxy-test-'))
   const requests = []
   const originSockets = new Set()
@@ -40,6 +40,7 @@ async function createFixture() {
   const connections = []
   const proxy = await createDestinationProxy({
     socketPath: join(directory, 'proxy.sock'),
+    allowedOrigin,
     resolveHost: async (hostname) => {
       assert.equal(hostname, 'site.test')
       return [{ address: PUBLIC_TEST_ADDRESS, family: 4 }]
@@ -100,6 +101,53 @@ function proxyRequest(socketPath, requestText, { waitForHeader = false } = {}) {
     socket.write(requestText)
   })
 }
+
+test('restricts HTTPS CONNECT and WebSocket destinations to the configured fixture origin', async () => {
+  const fixture = await createFixture({
+    allowedOrigin: 'https://site.test',
+  })
+  try {
+    const allowed = await proxyRequest(
+      join(fixture.directory, 'proxy.sock'),
+      'CONNECT site.test:443 HTTP/1.1\r\nHost: site.test:443\r\n\r\n',
+      { waitForHeader: true },
+    )
+    assert.match(allowed.response, /^HTTP\/1\.1 200 Connection Established/)
+    allowed.socket.destroy()
+
+    const offOriginConnect = await proxyRequest(
+      join(fixture.directory, 'proxy.sock'),
+      'CONNECT tracker.test:443 HTTP/1.1\r\nHost: tracker.test:443\r\n\r\n',
+    )
+    assert.match(offOriginConnect.response, /^HTTP\/1\.1 403/)
+    assert.match(offOriginConnect.response, /UNSAFE_TARGET/)
+
+    const offOriginWebSocket = await proxyRequest(
+      join(fixture.directory, 'proxy.sock'),
+      'GET wss://tracker.test/socket HTTP/1.1\r\n'
+        + 'Host: tracker.test\r\n'
+        + 'Connection: Upgrade\r\n'
+        + 'Upgrade: websocket\r\n\r\n',
+    )
+    assert.match(offOriginWebSocket.response, /^HTTP\/1\.1 403/)
+    assert.match(offOriginWebSocket.response, /UNSAFE_TARGET/)
+
+    const offSchemeRequest = await proxyRequest(
+      join(fixture.directory, 'proxy.sock'),
+      'GET http://site.test/ HTTP/1.1\r\nHost: site.test\r\n\r\n',
+    )
+    assert.match(offSchemeRequest.response, /^HTTP\/1\.1 403/)
+    assert.match(offSchemeRequest.response, /UNSAFE_TARGET/)
+
+    assert.deepEqual(fixture.connections, [{
+      host: PUBLIC_TEST_ADDRESS,
+      port: 443,
+    }])
+    assert.deepEqual(fixture.requests, [])
+  } finally {
+    await fixture.close()
+  }
+})
 
 test('proxies HTTP requests only to a validated, pinned public address', async () => {
   const fixture = await createFixture()

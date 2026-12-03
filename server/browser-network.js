@@ -27,40 +27,81 @@ function commandPath(command) {
   }
 }
 
+function runNamespaceCommand(command, args) {
+  const result = spawnSync(command, args, {
+    encoding: 'utf8',
+    timeout: 5000,
+  })
+  return !result.error && result.status === 0
+}
+
 function shellQuote(value) {
   return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
-function assertLinuxRequirements() {
-  if (process.platform !== 'linux') {
-    throw new BrowserNetworkBoundaryError()
+function inspectNetworkRequirements({
+  platform = process.platform,
+  findCommand = commandPath,
+  runCommand = runNamespaceCommand,
+} = {}) {
+  const checks = {
+    linux: platform === 'linux',
+    namespaceTools: false,
+    userNetworkNamespace: false,
+    loopbackSetup: false,
   }
+  if (!checks.linux) return { checks }
 
-  const unsharePath = commandPath('unshare')
-  if (!unsharePath) {
-    throw new BrowserNetworkBoundaryError()
-  }
-
-  const loopbackPath = commandPath('ip') ?? commandPath('busybox')
-  if (!loopbackPath) {
-    throw new BrowserNetworkBoundaryError()
-  }
+  const unsharePath = findCommand('unshare')
+  const loopbackPath = findCommand('ip') ?? findCommand('busybox')
+  if (!unsharePath || !loopbackPath) return { checks }
 
   const loopbackArgs = loopbackPath.endsWith('/busybox')
     ? ['ifconfig', 'lo', 'up']
     : ['link', 'set', 'lo', 'up']
-  const probe = spawnSync(unsharePath, [
+  const namespaceArgs = [
     '--user',
     '--map-root-user',
     '--net',
+  ]
+  checks.namespaceTools = true
+  checks.userNetworkNamespace = runCommand(unsharePath, [
+    ...namespaceArgs,
     '--',
     '/usr/bin/true',
-  ], { encoding: 'utf8' })
-  if (probe.error || probe.status !== 0) {
+  ])
+  if (checks.userNetworkNamespace) {
+    checks.loopbackSetup = runCommand(unsharePath, [
+      ...namespaceArgs,
+      '--',
+      loopbackPath,
+      ...loopbackArgs,
+    ])
+  }
+
+  return {
+    checks,
+    unsharePath,
+    loopbackPath,
+    loopbackArgs,
+  }
+}
+
+export function getBrowserNetworkReadiness(options) {
+  return inspectNetworkRequirements(options).checks
+}
+
+function assertLinuxRequirements() {
+  const requirements = inspectNetworkRequirements()
+  if (!Object.values(requirements.checks).every(Boolean)) {
     throw new BrowserNetworkBoundaryError()
   }
 
-  return { unsharePath, loopbackPath, loopbackArgs }
+  return {
+    unsharePath: requirements.unsharePath,
+    loopbackPath: requirements.loopbackPath,
+    loopbackArgs: requirements.loopbackArgs,
+  }
 }
 
 async function stopBridge(controlSocketPath) {
@@ -87,6 +128,7 @@ async function stopBridge(controlSocketPath) {
 export async function createBrowserNetworkBoundary({
   chromiumPath,
   environment = {},
+  allowedOrigin,
 } = {}) {
   if (typeof chromiumPath !== 'string' || chromiumPath.length === 0) {
     throw new TypeError('chromiumPath must be a non-empty executable path.')
@@ -107,6 +149,7 @@ export async function createBrowserNetworkBoundary({
   try {
     proxy = await createDestinationProxy({
       socketPath: proxySocketPath,
+      allowedOrigin,
       onRejected: (rejection) => rejectedRequests.push(rejection),
     })
     const script = [

@@ -22,6 +22,34 @@ function responseText(response, status, code) {
   response.end(code)
 }
 
+function normalizeAllowedOrigin(value) {
+  if (value === undefined) return null
+  if (typeof value !== 'string') {
+    throw new TypeError('allowedOrigin must be a canonical HTTP or HTTPS origin.')
+  }
+
+  let origin
+  try {
+    const parsed = new URL(value)
+    if (!['http:', 'https:'].includes(parsed.protocol)
+      || parsed.origin !== value
+      || parsed.username
+      || parsed.password) {
+      throw new TypeError()
+    }
+    origin = parsed.origin
+  } catch {
+    throw new TypeError('allowedOrigin must be a canonical HTTP or HTTPS origin.')
+  }
+  return origin
+}
+
+function fixtureOnlyError() {
+  const error = new Error('UNSAFE_TARGET')
+  error.code = 'UNSAFE_TARGET'
+  return error
+}
+
 function socketResponse(socket, status, code) {
   socket.end(
     `HTTP/1.1 ${status} ${STATUS_TEXT[status]}\r\n`
@@ -102,6 +130,9 @@ async function resolvedDestination(value, options, { websocket = false } = {}) {
   const scheme = target.protocol
   const expectedPort = scheme === 'https:' ? '443' : '80'
   if (target.port && target.port !== expectedPort) return null
+  if (options.allowedOrigin && target.origin !== options.allowedOrigin) {
+    throw fixtureOnlyError()
+  }
   const { address } = await resolvePublicTarget(target.toString(), options)
   return {
     address,
@@ -110,8 +141,8 @@ async function resolvedDestination(value, options, { websocket = false } = {}) {
   }
 }
 
-function createProxyHandler({ resolveHost, connect, onRejected }) {
-  const options = { resolveHost }
+function createProxyHandler({ resolveHost, connect, onRejected, allowedOrigin }) {
+  const options = { resolveHost, allowedOrigin }
   const reject = (value, code, { websocket = false } = {}) => {
     onRejected?.({
       origin: proxyTarget(value, { websocket })?.origin ?? null,
@@ -271,6 +302,7 @@ export async function createDestinationProxy({
   resolveHost,
   connect = connectTcp,
   onRejected,
+  allowedOrigin,
 }) {
   if (typeof socketPath !== 'string' || socketPath.length === 0) {
     throw new TypeError('socketPath must be a non-empty path.')
@@ -284,6 +316,7 @@ export async function createDestinationProxy({
   if (onRejected !== undefined && typeof onRejected !== 'function') {
     throw new TypeError('onRejected must be a function.')
   }
+  const normalizedAllowedOrigin = normalizeAllowedOrigin(allowedOrigin)
 
   const sockets = new Set()
   const outboundSockets = new Set()
@@ -302,6 +335,7 @@ export async function createDestinationProxy({
     resolveHost,
     connect: trackedConnect,
     onRejected: reportRejection,
+    allowedOrigin: normalizedAllowedOrigin,
   })
   const server = createHttpServer()
   server.on('request', trackedHandler.request)
