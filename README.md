@@ -13,8 +13,9 @@ compliance.
 - npm
 - Linux with `unshare` and either `ip` or BusyBox, plus user/network namespaces
   enabled for the current user.
-- A C compiler and static C library when running `npm run build`; the build
-  creates the small static namespace helper packaged with the Vercel API.
+- A C compiler and static C library only when regenerating the bundled
+  namespace helper with `npm run build:namespace-helper`. Vercel uses the
+  checked-in Linux binary and does not compile native code during deployment.
 - A host security policy that permits Chromium's own sandbox namespaces.
 
 No Java, Maven, TypeScript, Vercel account, or separate browser download is
