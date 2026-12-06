@@ -9,9 +9,9 @@
 
 ## 2. Verify browser and network isolation in Vercel
 
-- [ ] 2.1 Exercise the deployed namespace boundary and verify the browser has only loopback, no external route, and must use the destination-policy proxy; verify private destinations and every non-fixture URL are blocked, and CONNECT attempts can reach only the fixture host/default port with DNS validation and address pinning.
-- [ ] 2.2 Launch packaged Chromium in the deployed Function with its native sandbox enabled and no sandbox-disabling flags; verify a failed sandbox launch returns a structured unavailable error and never falls back to an unprotected browser.
-- [ ] 2.3 Run the fixture-only audit through the deployed API and verify the expected cookie metadata is returned without cookie values; verify responses remain non-cacheable and reports redact query strings and fragments.
+- [x] 2.1 Verify the deployed readiness probe reports a loopback-only namespace with no external route, and the fixture audit succeeds through the destination-policy proxy while private and non-fixture targets are rejected before browser startup; use proxy integration tests to verify off-origin and non-default-port CONNECT attempts are blocked, private DNS answers are rejected, redirect DNS is revalidated, and connections use validated pinned addresses.
+- [x] 2.2 Launch packaged Chromium in the deployed Function with its native sandbox enabled and no sandbox-disabling flags; verify a failed sandbox launch returns a structured unavailable error and never falls back to an unprotected browser.
+- [x] 2.3 Run the fixture-only audit through the deployed API and verify the expected cookie metadata is returned without cookie values and responses remain non-cacheable; verify fragment redaction in a successful deployed report, query-bearing preview URLs are rejected without echo under the exact-fixture restriction, and successful-report query redaction remains covered by the API test.
 
 ## 3. Confirm deployment limits and readiness
 

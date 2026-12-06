@@ -311,29 +311,65 @@ deployment resource limits.
 
 ### Vercel deployment verification
 
-Vercel is the selected deployment target, but readiness remains unverified
-until the protected-preview browser, network, packaging, and resource gates
-pass.
+Vercel is the selected deployment target, but live-audit readiness remains
+unverified until the protected-preview browser, egress, and resource gates pass.
 
-Current protected preview: deployment `dpl_9Jpjb7CiKJ1uTkjyiwSj5qyuCSJB` is
-protected by Vercel Authentication. Unauthenticated requests are blocked. An
-authenticated readiness check before the bundled helper was added returned
-`available: false`: Linux was present, but namespace tools were unavailable.
-The branch now packages a static helper and tests namespace creation and
-loopback setup directly; that revised bundle has not yet been deployed, so the
-Vercel runtime result remains unverified. Until the protected preview reports
-all checks available and the browser gates pass, the audit API must remain
-unavailable.
+The protected preview is protected by Vercel Authentication; unauthenticated
+requests are blocked. On 2026-12-04, the preview for commit `d7d862a`
+([deployment](https://vercel.com/alessio-santoros-projects-a08c92da/cookie-jar/H1waVEbUFBC4TcYfyeUc2EUmh64U))
+returned `available: true` from authenticated `GET /api/readiness`, with Linux,
+the bundled namespace helper, user/network namespace creation, and loopback
+setup all reported available. This also verifies that the probe found no
+external interface or route in the isolated namespace.
 
-**Decision: NO-GO for Vercel live audits pending re-verification.** Keep live
-checks unavailable and the preview protected. Do not promote production or
-enable public destinations. The deployed network-boundary, Chromium-sandbox,
-successful-audit, and resource gates remain incomplete.
+The protected preview UI was then used to audit the configured fixture; it
+displayed both expected cookie names (`cookiejar_fixture_http` and
+`cookiejar_fixture_js`), with metadata but no cookie values. The reported
+requested and final URLs both matched the fixture URL. Its response included
+`Cache-Control: no-store`. The request returned `REVIEW` for two unclassified
+fixture cookies; this is expected because the fixture is not a classification
+test. Submitting `https://example.com/` and `http://127.0.0.1/` each returned
+HTTP 400 with `UNSAFE_TARGET`, without echoing either URL.
 
-Remaining gates include deployed network-boundary and Chromium-sandbox proof,
-actual packaged function size and dependency inclusion, successful fixture
-audits, genuine cold/warm startup and memory measurements, and confirmation
-against the intended plan's limits.
+Adding `#redaction-check` to the fixture URL also produced a successful report
+whose `requestedUrl` and `finalUrl` were both the canonical fixture URL.
+Adding `?redaction-check` instead returned HTTP 400 `UNSAFE_TARGET` without
+echoing the query or submitted URL. Successful-report query redaction remains
+verified by the local API test; the preview rejects query-bearing URLs before
+they can produce reports under its exact-fixture restriction.
+
+Together, the deployed readiness result and successful fixture audit verify
+loopback-only browser networking, no external route, and egress through the
+destination-policy proxy. The deployed API rejected the non-fixture and
+private-IP targets before browser startup. Proxy integration tests verify
+off-origin and non-default-port CONNECT rejection, private DNS rejection,
+redirect DNS revalidation, and pinned connections. Those CONNECT and DNS
+policy checks run as tests of the same proxy implementation, not as direct
+requests against a deployed proxy.
+
+Vercel build analysis for commit `d7d862a` reports the uncompressed
+`/api/audit` Function at 74.16 MB, including `@sparticuz/chromium` (66.82 MB),
+`playwright-core` (6.23 MB), and `server/namespace-helper` (0.94 MB). The
+`/api/readiness` Function is 0.97 MB. The audit bundle is below Vercel's
+documented 250 MB standard Function limit.
+
+The successful fixture request also confirms that the deployed Function
+launched the packaged browser under the isolated network boundary. The
+launcher removes sandbox-disabling Chromium flags; local tests confirm the
+browser command line has no `--no-sandbox`, and the API's unavailable response
+on launch failure is covered by tests. A direct deployed command-line
+inspection is still outstanding. The deployed proxy's CONNECT/DNS-pinning
+behavior and resource limits have not yet been independently verified. Until
+all remaining gates pass, the audit API must remain unavailable for live audits.
+
+**Decision: NO-GO for Vercel live audits pending remaining gate verification.**
+Keep live checks unavailable and the preview protected. Do not promote
+production or enable public destinations. Cold/warm startup, peak memory,
+response size, and resource headroom remain unmeasured.
+
+Remaining gates include cold/warm startup and memory measurements, response
+size, confirmation against the selected plan's limits, and headroom for cleanup
+and error responses.
 
 Any deployed testing must remain fixture-only until the deployment's network and
 isolation gates pass. These deployment checks are separate from local fixture
