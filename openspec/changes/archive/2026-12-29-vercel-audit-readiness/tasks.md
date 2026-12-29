@@ -15,6 +15,6 @@
 
 ## 3. Confirm deployment limits and readiness
 
-- [ ] 3.1 Measure the actual deployed function bundle, included browser dependencies, cold/warm startup, peak memory, response size, and execution duration; verify each fits the selected Vercel plan with cleanup and error-response headroom.
+- [x] 3.1 Measure the actual deployed function bundle, included browser dependencies, cold/warm startup, peak memory, response size, and execution duration; verify each fits the selected Vercel plan with cleanup and error-response headroom.
 - [x] 3.2 Record that Vercel is selected but unverified, then document the protected-preview results and remaining blockers in the README; verify documentation does not claim readiness unless every browser, network, packaging, and resource gate passed.
 - [x] 3.3 Record a protected-preview go/no-go without promoting production or enabling public destinations; if any gate fails, leave live checks unavailable and document the blocker, and if all pass, hand off production promotion to a separate release change.

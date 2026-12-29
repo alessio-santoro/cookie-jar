@@ -233,9 +233,9 @@ browser exceptions.
 That handler behavior does not control other logging layers. The default local
 setup has no reverse proxy, but Vite, terminal/debug output, or a separately
 configured local proxy can retain request metadata according to its settings.
-No deployment target has been selected, so no provider access/function log
-retention or redaction settings have been verified. If a target is selected,
-review its request/access logs and retention controls separately before release.
+The protected Vercel preview has been exercised, but provider access/function
+log retention and redaction settings have not been verified. Review those
+controls separately before release.
 
 ## Local browser feasibility experiment (task 1.2: fixture verification)
 
@@ -347,29 +347,67 @@ redirect DNS revalidation, and pinned connections. Those CONNECT and DNS
 policy checks run as tests of the same proxy implementation, not as direct
 requests against a deployed proxy.
 
-Vercel build analysis for commit `d7d862a` reports the uncompressed
-`/api/audit` Function at 74.16 MB, including `@sparticuz/chromium` (66.82 MB),
-`playwright-core` (6.23 MB), and `server/namespace-helper` (0.94 MB). The
-`/api/readiness` Function is 0.97 MB. The audit bundle is below Vercel's
-documented 250 MB standard Function limit.
+### Protected-preview resource measurements
+
+On 2026-12-29, the protected preview was redeployed with a preview-only
+`X-CookieJar-Preview-Metrics` response header. It reports handler/executor
+duration, report duration, serialized response-body size, Node RSS and
+process-peak RSS, and a per-process invocation sequence. The header is present
+only when `VERCEL=1` and `VERCEL_ENV=preview`; responses remain `no-store`, and
+the metrics contain no URL or cookie data. Vercel's invocation records provide
+the authoritative function start type, cold-start duration, total duration,
+and aggregate peak memory.
+
+Vercel build analysis for the protected [measurement deployment](https://vercel.com/alessio-santoros-projects-a08c92da/cookie-jar/5wXxqVpBtAGURMAKv4UwH4FG46dA)
+reports `/api/audit` at 74.16 MB uncompressed, including
+`@sparticuz/chromium` (66.82 MB), `playwright-core` (6.23 MB), and
+`server/namespace-helper` (0.94 MB). The `/api/readiness` Function is 0.97 MB.
+The deployed audit Function is configured for 2048 MB memory and a 300-second
+maximum duration. The Vercel Hobby plan limits are 2 GB memory and 300 seconds;
+the standard uncompressed Function bundle limit is 250 MB. The deployed
+Function and bundle fit those limits.
+
+Four successful exact-fixture audits produced these measurements:
+
+| Invocation | Vercel start | Cold start | Function duration | Aggregate peak memory | Report duration | Body size |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Cold 1 | cold | 2460 ms | 9072 ms | 643 MB | 7980 ms | 836 bytes |
+| Cold 2 | cold | 965 ms | 5730 ms | 629 MB | 4659 ms | 836 bytes |
+| Cold 3 | cold | 798 ms | 5560 ms | 630 MB | 4504 ms | 836 bytes |
+| Warm | hot | — | 3876 ms | 630 MB | 2839 ms | 836 bytes |
+
+The preview-only metric header confirms the warm invocation reused a process;
+its handler duration includes browser cleanup, while report duration is
+captured before cleanup. The largest observed aggregate peak was 643 MB of
+2048 MB, leaving 1405 MB. The slowest full invocation was 9.072 seconds,
+including cold start and cleanup, within the API's 35-second deadline and the
+plan's 300-second maximum. A fixture-policy rejection returned a 150-byte,
+`no-store` error in 3 ms without starting Chromium. These measurements leave
+substantial headroom for the bounded fixture workload, but do not establish
+worst-case behavior for arbitrary websites.
 
 The successful fixture request also confirms that the deployed Function
 launched the packaged browser under the isolated network boundary. The
 launcher removes sandbox-disabling Chromium flags; local tests confirm the
 browser command line has no `--no-sandbox`, and the API's unavailable response
 on launch failure is covered by tests. A direct deployed command-line
-inspection is still outstanding. The deployed proxy's CONNECT/DNS-pinning
-behavior and resource limits have not yet been independently verified. Until
-all remaining gates pass, the audit API must remain unavailable for live audits.
+inspection is still outstanding. Proxy CONNECT/DNS-policy edge cases are
+verified by integration tests of the same implementation, not direct requests
+against a deployed proxy. The measurement deployment also logged `write EPIPE`
+runtime errors after successful audit responses; the requests completed with
+HTTP 200, but the log condition remains unexplained and should be investigated
+before production promotion. Until all remaining gates pass, the audit API must
+remain unavailable for live audits.
 
 **Decision: NO-GO for Vercel live audits pending remaining gate verification.**
 Keep live checks unavailable and the preview protected. Do not promote
-production or enable public destinations. Cold/warm startup, peak memory,
-response size, and resource headroom remain unmeasured.
+production or enable public destinations. The measured bundle, cold/warm
+invocations, peak memory, response sizes, duration, and configured resource
+headroom fit the selected plan for the fixture workload.
 
-Remaining gates include cold/warm startup and memory measurements, response
-size, confirmation against the selected plan's limits, and headroom for cleanup
-and error responses.
+Remaining blockers are direct deployed inspection of Chromium's sandbox flags,
+deployed proxy-policy verification, and investigation of the runtime `EPIPE`
+logs. Keep all deployed tests restricted to the exact fixture URL.
 
 Any deployed testing must remain fixture-only until the deployment's network and
 isolation gates pass. These deployment checks are separate from local fixture
@@ -395,8 +433,10 @@ verification and do not enable an unrestricted scan endpoint.
   findings.
 - Tailwind and Vitest/Testing Library component-test tooling are configured;
   client, form, result, and evidence component tests are in place.
-- Vercel browser deployment and public-only network protection remain unverified.
-  Public scanning must stay disabled until all feasibility and release gates pass.
+- Protected-preview fixture audits and resource measurements have passed, but
+  direct deployed Chromium-flag and proxy-policy verification remain
+  outstanding. Public scanning must stay disabled until all feasibility and
+  release gates pass.
 
 See the current change
 [proposal](openspec/changes/pre-consent-cookie-audit/proposal.md),

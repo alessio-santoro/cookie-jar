@@ -316,6 +316,57 @@ test('normalizes URLs and validates executor reports before returning success', 
   assert.deepEqual(JSON.parse(response.body), validAuditReport)
 })
 
+test('exposes preview resource measurements without exposing report data', async () => {
+  const handler = createAuditHandler({
+    environment: { VERCEL: '1', VERCEL_ENV: 'preview' },
+    executeAudit: async () => validAuditReport,
+    logger: { error() {} },
+  })
+  const response = await invokeAudit(
+    handler,
+    'https://example.com/?token=private-query',
+  )
+  const metrics = JSON.parse(response.headers['X-CookieJar-Preview-Metrics'])
+
+  assert.equal(response.statusCode, 200)
+  assert.deepEqual(Object.keys(metrics).sort(), [
+    'event',
+    'executorDurationMs',
+    'handlerDurationMs',
+    'invocationSequence',
+    'nodePeakRssBytes',
+    'nodeRssBytes',
+    'processUptimeMs',
+    'reportDurationMs',
+    'requestId',
+    'responseBytes',
+    'responseStatus',
+  ].sort())
+  assert.equal(metrics.event, 'preview_audit_resource_metrics')
+  assert.ok(metrics.invocationSequence > 0)
+  assert.equal(metrics.responseStatus, 200)
+  assert.equal(metrics.responseBytes, Buffer.byteLength(response.body))
+  assert.equal(metrics.reportDurationMs, validAuditReport.durationMs)
+  assert.ok(metrics.executorDurationMs >= 0)
+  assert.ok(metrics.handlerDurationMs >= metrics.executorDurationMs)
+  assert.ok(metrics.nodeRssBytes > 0)
+  assert.ok(metrics.nodePeakRssBytes >= metrics.nodeRssBytes)
+  assert.doesNotMatch(response.headers['X-CookieJar-Preview-Metrics'], /example\.com|private-query|cookie/)
+  assert.doesNotMatch(response.body, /private-query/)
+})
+
+test('does not expose resource measurements outside Vercel preview', async () => {
+  const handler = createAuditHandler({
+    environment: { VERCEL: '1', VERCEL_ENV: 'production' },
+    executeAudit: async () => validAuditReport,
+    logger: { error() {} },
+  })
+
+  const response = await invokeAudit(handler, 'https://example.com/')
+
+  assert.equal(response.headers['X-CookieJar-Preview-Metrics'], undefined)
+})
+
 test('removes query strings and fragments from successful report URLs', async () => {
   const report = {
     ...validAuditReport,

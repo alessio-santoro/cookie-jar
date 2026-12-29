@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { performance } from 'node:perf_hooks'
 import { isAuditError, isAuditReport, isAuditRequest } from '../src/shared/audit-contract.js'
 import {
   BrowserAdmissionError,
@@ -15,6 +16,7 @@ import {
 } from '../server/destination-policy.js'
 
 const MAX_REQUEST_BYTES = 16 * 1024
+let previewAuditInvocationCount = 0
 
 class RequestError extends Error {
   constructor(status, code, message) {
@@ -26,15 +28,49 @@ class RequestError extends Error {
 
 function sendJson(response, status, body) {
   response.statusCode = status
-  response.end(JSON.stringify(body))
+  const serializedBody = JSON.stringify(body)
+  response.end(serializedBody)
+  return serializedBody
 }
 
-function sendError(response, status, code, message, requestId) {
+function sendMeasuredJson(response, status, body, environment, metrics) {
+  response.statusCode = status
+  const serializedBody = JSON.stringify(body)
+  setPreviewAuditMetrics(response, environment, metrics, serializedBody)
+  response.end(serializedBody)
+  return serializedBody
+}
+
+function sendError(response, status, code, message, requestId, environment, metrics) {
   const body = { code, message, requestId }
   if (!isAuditError(body)) {
     throw new TypeError('Generated API error does not match the audit error contract.')
   }
-  sendJson(response, status, body)
+  if (metrics) return sendMeasuredJson(response, status, body, environment, metrics)
+  return sendJson(response, status, body)
+}
+
+function setPreviewAuditMetrics(response, environment, metrics, responseBody) {
+  if (environment.VERCEL !== '1'
+    || environment.VERCEL_ENV !== 'preview') {
+    return
+  }
+
+  const memory = process.memoryUsage()
+  const usage = process.resourceUsage()
+  response.setHeader('X-CookieJar-Preview-Metrics', JSON.stringify({
+    event: 'preview_audit_resource_metrics',
+    requestId: metrics.requestId,
+    invocationSequence: metrics.invocationSequence,
+    handlerDurationMs: Math.round(performance.now() - metrics.startedAt),
+    executorDurationMs: Math.round(performance.now() - metrics.executorStartedAt),
+    reportDurationMs: metrics.reportDurationMs,
+    responseStatus: metrics.responseStatus,
+    responseBytes: Buffer.byteLength(responseBody),
+    nodeRssBytes: memory.rss,
+    nodePeakRssBytes: usage.maxRSS * 1024,
+    processUptimeMs: Math.round(process.uptime() * 1000),
+  }))
 }
 
 function logDiagnostic(logger, requestId, code) {
@@ -137,12 +173,20 @@ function redactAuditUrl(url) {
   return redacted.toString()
 }
 
-export function createAuditHandler({ executeAudit, logger = console } = {}) {
+export function createAuditHandler({
+  executeAudit,
+  logger = console,
+  environment = process.env,
+} = {}) {
   if (executeAudit !== undefined && typeof executeAudit !== 'function') {
     throw new TypeError('executeAudit must be a function when provided.')
   }
   if (typeof logger?.error !== 'function') {
     throw new TypeError('logger must provide an error function.')
+  }
+  if (environment === null || typeof environment !== 'object'
+    || Array.isArray(environment)) {
+    throw new TypeError('environment must be an environment object.')
   }
 
   return async function audit(request, response) {
@@ -214,6 +258,12 @@ export function createAuditHandler({ executeAudit, logger = console } = {}) {
     }
 
     const controller = new AbortController()
+    const startedAt = performance.now()
+    const invocationSequence = environment.VERCEL === '1'
+      && environment.VERCEL_ENV === 'preview'
+      ? ++previewAuditInvocationCount
+      : null
+    const executorStartedAt = performance.now()
     const abortOnDisconnect = () => controller.abort()
     const abortOnResponseClose = () => {
       if (!response.writableEnded) controller.abort()
@@ -235,6 +285,15 @@ export function createAuditHandler({ executeAudit, logger = console } = {}) {
           'INVALID_AUDIT_REPORT',
           'The website check could not be completed.',
           requestId,
+          environment,
+          {
+            requestId,
+            invocationSequence,
+            startedAt,
+            executorStartedAt,
+            reportDurationMs: null,
+            responseStatus: 500,
+          },
         )
         return
       }
@@ -251,10 +310,26 @@ export function createAuditHandler({ executeAudit, logger = console } = {}) {
           'INVALID_AUDIT_REPORT',
           'The website check could not be completed.',
           requestId,
+          environment,
+          {
+            requestId,
+            invocationSequence,
+            startedAt,
+            executorStartedAt,
+            reportDurationMs: null,
+            responseStatus: 500,
+          },
         )
         return
       }
-      sendJson(response, 200, safeReport)
+      sendMeasuredJson(response, 200, safeReport, environment, {
+        requestId,
+        invocationSequence,
+        startedAt,
+        executorStartedAt,
+        reportDurationMs: report.durationMs,
+        responseStatus: 200,
+      })
     } catch (error) {
       const knownError = error instanceof BrowserAdmissionError
         || error instanceof BrowserAuditError
@@ -270,7 +345,14 @@ export function createAuditHandler({ executeAudit, logger = console } = {}) {
       if (knownError && typeof error.retryAfterSeconds === 'number') {
         response.setHeader('Retry-After', String(error.retryAfterSeconds))
       }
-      sendError(response, status, code, message, requestId)
+      sendError(response, status, code, message, requestId, environment, {
+        requestId,
+        invocationSequence,
+        startedAt,
+        executorStartedAt,
+        reportDurationMs: null,
+        responseStatus: status,
+      })
     } finally {
       request.removeListener?.('aborted', abortOnDisconnect)
       response.removeListener?.('close', abortOnResponseClose)
