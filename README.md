@@ -95,6 +95,24 @@ namespace has no external route; QUIC is disabled. A missing or failed gate
 returns 503 instead of falling back to direct networking or an unsandboxed
 browser.
 
+### Vercel production public audits
+
+Vercel production audits are disabled unless the production environment has
+`COOKIEJAR_PUBLIC_AUDITS_ENABLED=true` (the exact lowercase value). Missing or
+other values keep `/api/audit` unavailable without starting Chromium. This is a
+kill switch, not approval to launch: do not enable it until deployed sandbox,
+proxy, rate/concurrency, resource, logging, and runtime-error gates have passed.
+Vercel previews remain restricted to the configured canonical fixture URL, and
+local development does not use this setting.
+
+The Vercel Firewall rule is active in production and matches `POST
+/api/audit`, limiting each Vercel-derived client IP to 5 requests per 600-second
+fixed window. Vercel returns HTTP 429 for excess requests; the observed
+response did not include a `Retry-After` header, so the client advises waiting
+for the limit to reset. Counters are regional, so this is not a global request
+or concurrency cap. The rule was published and verified after production
+audits were confirmed disabled.
+
 One local API process admits one browser check at a time, with no queue. The
 server deadline is 35 seconds including browser startup, capture, and cleanup;
 Chromium launch is capped at 15 seconds. Navigation waits up to 20 seconds for
@@ -228,14 +246,47 @@ The application does not persist reports. The audit handler marks success and
 error responses `Cache-Control: no-store`; on executor failures it emits only a
 JSON diagnostic containing a request ID and fixed error code. It does not log
 request bodies, full target URLs or query strings, cookie values, or raw
-browser exceptions.
+browser exceptions. Deployed checks confirmed that runtime messages contain
+only these fixed codes and request IDs; Vercel function-invocation records
+contain duration, memory, status, and request metadata, not the JSON body.
 
-That handler behavior does not control other logging layers. The default local
-setup has no reverse proxy, but Vite, terminal/debug output, or a separately
-configured local proxy can retain request metadata according to its settings.
-The protected Vercel preview has been exercised, but provider access/function
-log retention and redaction settings have not been verified. Review those
-controls separately before release.
+That handler behavior does not control other logging layers. Vercel request
+metadata includes the API request path and may expose its search parameters;
+the audit client sends the submitted target in the JSON body, not in that path.
+Do not put submitted URLs, secrets, or cookie data in API query parameters.
+The default local setup has no reverse proxy, but Vite, terminal/debug output,
+or a separately configured local proxy can retain request metadata according
+to its settings.
+
+As of 2026-12-29, Vercel documents Hobby runtime-log retention as one hour
+(Pro: one day; Enterprise: three days). Runtime logs can be queried through
+the Vercel dashboard or CLI; the CLI defaults to a 30-minute window.
+[Vercel Drains](https://vercel.com/docs/drains) and
+[configurable alert monitors](https://vercel.com/docs/alerts) are documented
+for Pro and Enterprise plans. The linked project currently lists only Vercel's
+default high-severity alert rule with team-owner notifications; no
+Slack or webhook destination is linked, and no audit-specific monitor or
+persistent log drain is configured. Automated alerts and drains are deferred,
+not launch prerequisites for the initial Hobby release. Treat the default
+rule as unverified notification coverage, not as audit-specific monitoring.
+
+### Manual log review and rollback runbook
+
+Hobby provides no proactive alert or persistent drain for these audit-specific
+signals. Failures may not be noticed promptly, and logs may expire before later
+investigation. During controlled launch checks, inspect Vercel request logs for
+status and Firewall action, runtime logs for fixed diagnostic codes and request
+IDs, and function-invocation records for duration, start type, and peak memory.
+Review logs within the one-hour retention window; the CLI defaults to a
+30-minute query window. Do not treat the default high-severity alert as
+monitoring for `/api/audit`.
+
+If failures, timeouts, resource use, or unexplained runtime errors exceed the
+verified fixture behavior, set `COOKIEJAR_PUBLIC_AUDITS_ENABLED=false` (or
+remove it) in Production and redeploy. Verify `/api/audit` returns the
+structured 503 `AUDIT_UNAVAILABLE` response without starting Chromium. Task
+5.1 confirmed this rollback path. Production remains disabled after the
+recorded no-go.
 
 ## Local browser feasibility experiment (task 1.2: fixture verification)
 
@@ -302,17 +353,51 @@ The scanner's Vercel preview exposes `GET /api/readiness` behind Vercel
 deployment protection. It reports booleans for Linux support, required
 namespace tools, user/network namespace creation, and loopback setup. The API
 bundle includes a static helper for those operations, so readiness tests the
-runtime rather than relying on utilities installed in the Function image. The
-endpoint does not return executable paths, environment values, or raw errors;
-it exists only when both `VERCEL=1` and `VERCEL_ENV=preview`, accepts no audit
-requests, and returns 503 when any required namespace check is unavailable.
-This check does not prove Chromium sandbox support, egress isolation, or
-deployment resource limits.
+runtime rather than relying on utilities installed in the Function image. When
+those checks pass, it launches the packaged Chromium through the same isolated
+network boundary and an empty `about:blank` page. It verifies the actual
+command-line flags and checks that a separate renderer process has Linux
+seccomp and no-new-privileges enabled. It also reports whether known
+security-relaxing Chromium flags are absent. It returns only booleans, never
+process IDs, paths, arguments, environment values, or raw errors. The probe is
+restricted to Vercel previews and limits browser egress to the configured
+fixture origin. The endpoint accepts no audit requests and returns 503 when
+any required check is unavailable. It does not verify the proxy's full behavior
+against deployed edge cases or deployment resource limits.
 
 ### Vercel deployment verification
 
-Vercel is the selected deployment target, but live-audit readiness remains
-unverified until the protected-preview browser, egress, and resource gates pass.
+Vercel is the selected deployment target. The production Firewall rate-limit
+rule is active and verified. Hobby's one-hour log visibility limit is accepted
+for initial launch; it is not a release blocker. Production public audits
+remain disabled because the production network-isolation preflight failed.
+
+Task 5.1 deployed production with `COOKIEJAR_PUBLIC_AUDITS_ENABLED` absent.
+A valid `POST /api/audit` returned HTTP 503 `AUDIT_UNAVAILABLE`. Its Vercel
+request record matched HTTP 503; the function invocation took 209 ms and used
+287 MB peak memory, with no matching runtime log. This confirms the disabled
+production path without browser startup. The off-state and false-setting paths are also covered by API tests.
+
+Task 5.2 published the staged rate-limit rule. Six production POSTs used
+different `X-Forwarded-For` values: the first five reached the disabled API and
+returned 503, while the sixth and a follow-up returned 429. Vercel recorded no
+function invocations for the 429 requests. This verifies that the platform IP
+key cannot be overridden by that header and that excess traffic is rejected
+before browser work.
+
+Task 5.3 recorded NO-GO. The canonical fixture audit on deployment
+`dpl_8M9XEkuBwHpnxi3KYbRr4FPAJMHU` returned HTTP 503
+`BROWSER_NETWORK_UNAVAILABLE`. Its invocation took 2.675 s / 340 MB, and the
+runtime log contained only the sanitized error code. The isolated-network
+preflight rejected the request before Chromium launched. The exact failed
+namespace subcheck is unknown; `/api/readiness` intentionally runs only in
+protected Preview.
+
+The production switch was set to `false`, then deployment
+`dpl_14WbMDermwEPDEM6VUF5m3fy4hKF` was promoted. A follow-up fixture request
+returned HTTP 503 `AUDIT_UNAVAILABLE`; its invocation took 220 ms / 330 MB
+with no runtime log. The kill switch is confirmed off, and the rate-limit rule
+remains active.
 
 The protected preview is protected by Vercel Authentication; unauthenticated
 requests are blocked. On 2026-12-04, the preview for commit `d7d862a`
@@ -321,6 +406,50 @@ returned `available: true` from authenticated `GET /api/readiness`, with Linux,
 the bundled namespace helper, user/network namespace creation, and loopback
 setup all reported available. This also verifies that the probe found no
 external interface or route in the isolated namespace.
+
+On 2026-12-29, protected Preview deployment
+[HwPxcv2t6XU4u3qxHSaENysYYVJs](https://vercel.com/alessio-santoros-projects-a08c92da/cookie-jar/HwPxcv2t6XU4u3qxHSaENysYYVJs)
+ran the packaged-browser process/kernel probe. The namespace checks remained
+true, but `available` was false: `chromiumSandboxActive`,
+`sandboxDisablingFlagsAbsent`, and `browserSecurityFlagsAbsent` were all false.
+The pinned `@sparticuz/chromium` package includes `--single-process`,
+`--disable-web-security`, and `--disable-site-isolation-trials`; the launcher
+in that deployment preserved those package defaults. That configuration was a
+no-go for production audits.
+
+The Playwright-managed Chromium 1.63.0 candidate was then tested on protected
+Preview deployment
+[5srB7twYDgC5YoeJM8uwgaxx3mfm](https://vercel.com/alessio-santoros-projects-a08c92da/cookie-jar/5srB7twYDgC5YoeJM8uwgaxx3mfm),
+with `chromiumSandbox: true` and `PLAYWRIGHT_BROWSERS_PATH=0` configured for
+Preview only. Readiness remained unavailable: the namespace checks passed, but
+the sanitized runtime log reported `BROWSER_SANDBOX_PROBE_LAUNCH_FAILED`.
+Therefore the renderer sandbox and command-line checks could not pass. Vercel's
+build analyzer also measured each Function at 663.4 MB uncompressed, above the
+standard 250 MB limit; the bundle included 393 MB of Chromium, 261 MB of
+headless shell, and ffmpeg. The deployment completed, but this package/runtime
+combination is a no-go without both a sandbox-compatible launch and a much
+smaller deployable browser. The Preview-only test variable was removed after
+the experiment. At that time, production audits remained disabled and the
+Firewall rule was not published.
+
+The smaller Sparticuz candidate was then deployed to protected Preview as
+[D6ibsxLyASZcuok3eGb3SwGrPVaJ](https://vercel.com/alessio-santoros-projects-a08c92da/cookie-jar/D6ibsxLyASZcuok3eGb3SwGrPVaJ).
+The audit and readiness launchers stopped passing `chromium.args`, explicitly
+requested `chromiumSandbox: true`, and the network launcher removed sandbox-
+disabling switches, site-isolation/security relaxations, and unsafe feature
+toggles. Vercel measured the Functions at 74.16 MB (`/api/audit`) and 74.17 MB
+(`/api/readiness`). Protected `GET /api/readiness` returned `available: true`;
+the renderer had seccomp mode 2 and no-new-privileges enabled, and both
+sandbox-disabling and browser-security-relaxing flag checks passed. The
+response exposed only booleans.
+
+A single audit of the canonical fixture returned HTTP 200 with the two expected
+cookie names and no values; the report was `REVIEW` for the fixture's two
+unclassified cookies. Its invocation took 5.561 seconds and peaked at 613 MB;
+the readiness invocation took 3.709 seconds and peaked at 630 MB. The runtime
+log query returned no errors. This closes the deployed sandbox gate for this
+packaged browser and launch configuration; it does not enable arbitrary
+Preview targets or production audits.
 
 The protected preview UI was then used to audit the configured fixture; it
 displayed both expected cookie names (`cookiejar_fixture_http` and
@@ -338,14 +467,25 @@ echoing the query or submitted URL. Successful-report query redaction remains
 verified by the local API test; the preview rejects query-bearing URLs before
 they can produce reports under its exact-fixture restriction.
 
-Together, the deployed readiness result and successful fixture audit verify
-loopback-only browser networking, no external route, and egress through the
-destination-policy proxy. The deployed API rejected the non-fixture and
+Earlier deployments verified loopback-only browser networking, no external
+route, and egress through the destination-policy proxy, but did not establish
+effective Chromium sandboxing. The custom-flag deployment above is the
+controlling sandbox evidence. The deployed API rejected non-fixture and
 private-IP targets before browser startup. Proxy integration tests verify
 off-origin and non-default-port CONNECT rejection, private DNS rejection,
-redirect DNS revalidation, and pinned connections. Those CONNECT and DNS
-policy checks run as tests of the same proxy implementation, not as direct
-requests against a deployed proxy.
+redirect DNS revalidation, and pinned connections. Those CONNECT and DNS policy
+checks run as tests of the same proxy implementation, not as direct requests
+against a deployed proxy.
+
+On 2026-12-29, protected Preview deployment
+[9ZRcJS24JhsaHVy6MgpN8ZCmMmHU](https://vercel.com/alessio-santoros-projects-a08c92da/cookie-jar/9ZRcJS24JhsaHVy6MgpN8ZCmMmHU)
+ran a fixed-input deployed proxy-policy matrix. All seven checks passed:
+fixture HTTP, redirect revalidation, off-fixture HTTP/CONNECT/WebSocket
+blocking, private DNS rejection, CONNECT policy, and non-default-port
+rejection. The probe uses synthetic DNS and a loopback-only origin, and its
+connect stub records no prohibited outbound connection. The response contains
+only per-case booleans. The same deployment returned `available: false` because
+the Chromium sandbox and browser-security checks remained false.
 
 ### Protected-preview resource measurements
 
@@ -386,28 +526,65 @@ plan's 300-second maximum. A fixture-policy rejection returned a 150-byte,
 substantial headroom for the bounded fixture workload, but do not establish
 worst-case behavior for arbitrary websites.
 
+Three fixed-fixture Preview requests were also started concurrently. Two
+returned HTTP 200 on separate function instances, taking 5.547 s / 633 MB and
+5.534 s / 614 MB, with 836-byte reports; their reported peak-memory sum was
+1247 MB across those instances. The third request landed on an already-busy
+instance and returned the expected retryable `429 AUDIT_BUSY` in 11 ms at
+179 MB, without starting another browser. This demonstrates the process-local
+admission limit but also confirms that separate Vercel instances can run
+simultaneously. The sample does not provide a global concurrency cap or
+worst-case aggregate resource guarantee. At that time, the staged per-client
+Firewall rule was not published.
+
 The successful fixture request also confirms that the deployed Function
-launched the packaged browser under the isolated network boundary. The
-launcher removes sandbox-disabling Chromium flags; local tests confirm the
-browser command line has no `--no-sandbox`, and the API's unavailable response
-on launch failure is covered by tests. A direct deployed command-line
-inspection is still outstanding. Proxy CONNECT/DNS-policy edge cases are
-verified by integration tests of the same implementation, not direct requests
-against a deployed proxy. The measurement deployment also logged `write EPIPE`
-runtime errors after successful audit responses; the requests completed with
-HTTP 200, but the log condition remains unexplained and should be investigated
-before production promotion. Until all remaining gates pass, the audit API must
-remain unavailable for live audits.
+launched the packaged browser through the isolated network boundary. The
+custom-flag deployment passed the direct renderer sandbox and command-line
+checks in `/api/readiness`; the fixture audit confirms that same launch
+configuration can complete a controlled visit.
 
-**Decision: NO-GO for Vercel live audits pending remaining gate verification.**
-Keep live checks unavailable and the preview protected. Do not promote
-production or enable public destinations. The measured bundle, cold/warm
-invocations, peak memory, response sizes, duration, and configured resource
-headroom fit the selected plan for the fixture workload.
+The measurement deployment logged `write EPIPE` after successful responses.
+The stack pointed to a socket write from a readable-stream `data` handler, and
+the API response socket did not report the error. The proxy's CONNECT and
+WebSocket relay sockets log only fixed source/error codes and destroy the
+counterpart on socket errors. The HTTP relay now also distinguishes upstream
+request, upstream response, and downstream response errors, tears down the
+paired streams and agent on failure, and aborts upstream work when the client
+closes an incomplete response. A deterministic regression test injects an
+upstream response `EPIPE` and verifies its sanitized source code and teardown.
+Two exact-fixture audits on deployment
+[9ZRcJS24JhsaHVy6MgpN8ZCmMmHU](https://vercel.com/alessio-santoros-projects-a08c92da/cookie-jar/9ZRcJS24JhsaHVy6MgpN8ZCmMmHU)
+returned HTTP 200 (836-byte responses); their Vercel invocation records showed
+5.641 s / 628 MB and 5.729 s / 598 MB, both cold starts. The corresponding
+runtime-log query returned no errors, and neither the proxy-socket nor
+response-socket diagnostic appeared. The old deployment's raw event could not
+be recovered from retained logs, so the stack only narrows the likely path to a
+stream write; it does not conclusively identify the historical source or prove
+that event harmless.
 
-Remaining blockers are direct deployed inspection of Chromium's sandbox flags,
-deployed proxy-policy verification, and investigation of the runtime `EPIPE`
-logs. Keep all deployed tests restricted to the exact fixture URL.
+The new source-specific diagnostics and cleanup were deployed to protected
+[Preview](https://vercel.com/alessio-santoros-projects-a08c92da/cookie-jar/2EU1TtBEcHBNTtGurKXMyr6EYjdg).
+One controlled audit of the canonical fixture returned HTTP 200 with the
+expected two cookie names and an 836-byte report (`REVIEW`); its invocation
+record showed 5.620 s / 629 MB. The matching request record confirms HTTP 200,
+and the deployment's runtime-log query returned zero records: no unexplained
+runtime errors or proxy/response-socket diagnostics appeared. The source-specific
+EPIPE regression and client-disconnect cleanup tests also pass locally. Task
+3.3 is complete as a risk disposition: the historical event remains
+unattributed, and the controlled evidence does not prove it harmless. Any new
+unexplained runtime error, incomplete response, or skipped cleanup remains a
+no-go. Until the remaining release gates pass, the audit API must remain
+unavailable for public targets.
+
+**Decision: NO-GO for Vercel live audits.** Keep the production switch off and
+the preview protected. Fixture-only preview evidence passed, but the production
+network-isolation preflight failed with `BROWSER_NETWORK_UNAVAILABLE`. Diagnose
+the production namespace check and repeat the controlled fixture audit before
+considering another go decision.
+
+The measured bundle and preview fixture workload fit the selected plan's
+resource budget. That evidence does not override the failed production
+isolation check.
 
 Any deployed testing must remain fixture-only until the deployment's network and
 isolation gates pass. These deployment checks are separate from local fixture

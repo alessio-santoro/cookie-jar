@@ -77,6 +77,26 @@ function logDiagnostic(logger, requestId, code) {
   logger.error(JSON.stringify({ requestId, code }))
 }
 
+function monitorResponseSocket(response, logger, requestId) {
+  const socket = response.socket
+  if (typeof socket?.on !== 'function'
+    || typeof socket?.once !== 'function'
+    || typeof socket?.removeListener !== 'function') {
+    return
+  }
+
+  const handleError = (error) => {
+    const code = error?.code === 'EPIPE'
+      ? response.writableFinished
+        ? 'RESPONSE_EPIPE_AFTER_FINISH'
+        : 'RESPONSE_EPIPE_BEFORE_FINISH'
+      : 'RESPONSE_SOCKET_ERROR'
+    logDiagnostic(logger, requestId, code)
+  }
+  socket.on('error', handleError)
+  socket.once('close', () => socket.removeListener('error', handleError))
+}
+
 function expectedOrigin(request) {
   const host = request.headers.host
   if (typeof host !== 'string' || host.length === 0) return null
@@ -173,6 +193,13 @@ function redactAuditUrl(url) {
   return redacted.toString()
 }
 
+function publicAuditsEnabled(environment) {
+  if (environment.VERCEL !== '1') return true
+  if (environment.VERCEL_ENV === 'preview') return true
+  return environment.VERCEL_ENV === 'production'
+    && environment.COOKIEJAR_PUBLIC_AUDITS_ENABLED === 'true'
+}
+
 export function createAuditHandler({
   executeAudit,
   logger = console,
@@ -191,6 +218,7 @@ export function createAuditHandler({
 
   return async function audit(request, response) {
     const requestId = randomUUID()
+    monitorResponseSocket(response, logger, requestId)
     response.setHeader('Content-Type', 'application/json; charset=utf-8')
     response.setHeader('Cache-Control', 'no-store')
 
@@ -241,6 +269,17 @@ export function createAuditHandler({
         400,
         'INVALID_REQUEST',
         'Provide a valid HTTP or HTTPS website address.',
+        requestId,
+      )
+      return
+    }
+
+    if (!publicAuditsEnabled(environment)) {
+      sendError(
+        response,
+        503,
+        'AUDIT_UNAVAILABLE',
+        'Website checks are not available yet.',
         requestId,
       )
       return

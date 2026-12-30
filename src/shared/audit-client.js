@@ -8,10 +8,9 @@ const HTTP_ERROR_MESSAGES = new Map([
   [405, 'Website checks are not available at this time.'],
   [413, 'The request could not be sent. Please refresh and try again.'],
   [415, 'The request could not be sent. Please refresh and try again.'],
-  [429, 'Another website check is running. Wait a moment, then try again.'],
+  [429, 'Too many website checks were requested. Wait for the rate limit to reset, then try again.'],
   [502, 'The website could not be reached. Check the address and try again.'],
-  [503, 'Website checks are unavailable because required browser or network '
-    + 'protections could not start.'],
+  [503, 'Website checks are unavailable right now. Please try again later.'],
   [504, 'The website took too long to respond. Try again later.'],
 ])
 

@@ -148,7 +148,7 @@ describe('website address form', () => {
     expect(screen.queryByRole('heading', { name: 'Configured cookie signatures matched' })).not.toBeInTheDocument()
     await user.click(button)
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Website checks are unavailable because required browser or network protections could not start.',
+      'Website checks are unavailable right now. Please try again later.',
     )
     expect(screen.queryByRole('heading', { name: 'Configured cookie signatures matched' })).not.toBeInTheDocument()
 

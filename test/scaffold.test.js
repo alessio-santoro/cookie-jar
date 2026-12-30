@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -114,6 +115,7 @@ test('rejects non-fixture URLs in a Vercel preview before validation or browser 
     },
   })
   const handler = createAuditHandler({
+    environment: { VERCEL: '1', VERCEL_ENV: 'preview' },
     executeAudit: executor,
     logger: { error() {} },
   })
@@ -479,6 +481,38 @@ test('sanitizes diagnostics and errors for token-bearing URLs and raw executor e
     requestId: error.requestId,
     code: 'AUDIT_FAILED',
   }])
+})
+
+test('logs only sanitized response-socket EPIPE status', async () => {
+  const diagnostics = []
+  const handler = createAuditHandler({
+    executeAudit: async () => validAuditReport,
+    logger: { error: (line) => diagnostics.push(line) },
+  })
+  const socket = new EventEmitter()
+  const response = {
+    socket,
+    writableFinished: false,
+    setHeader() {},
+    end(body) {
+      this.body = body
+      this.writableFinished = true
+    },
+  }
+
+  await handler({
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: { url: 'https://example.com/?query-secret' },
+  }, response)
+  socket.emit('error', Object.assign(new Error('private URL and cookie data'), {
+    code: 'EPIPE',
+  }))
+
+  assert.deepEqual(diagnostics.map((line) => JSON.parse(line).code), [
+    'RESPONSE_EPIPE_AFTER_FINISH',
+  ])
+  assert.doesNotMatch(diagnostics.join('\n'), /private URL|cookie data|query-secret/)
 })
 
 test('unknown API paths and API source paths do not fall through to the SPA', async () => {

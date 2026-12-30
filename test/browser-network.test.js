@@ -7,6 +7,10 @@ import { test } from 'node:test'
 import chromium from '@sparticuz/chromium'
 import { chromium as playwright } from 'playwright-core'
 import { createBrowserNetworkBoundary } from '../server/browser-network.js'
+import {
+  areBrowserSecurityRelaxingFlagsAbsent,
+  areSandboxDisablingFlagsAbsent,
+} from '../server/chromium-arguments.js'
 
 test('launches packaged Chromium within the isolated network boundary', {
   skip: process.platform !== 'linux',
@@ -33,9 +37,10 @@ test('launches packaged Chromium within the isolated network boundary', {
     try {
       browser = await playwright.launch({
         executablePath: boundary.executablePath,
-        args: [...chromium.args, '--enable-automation'],
+        args: ['--enable-automation'],
         env: boundary.environment,
         headless: true,
+        chromiumSandbox: true,
       })
     } catch (error) {
       if (/Chromium sandboxing failed|No usable sandbox/.test(error.message)) {
@@ -49,7 +54,8 @@ test('launches packaged Chromium within the isolated network boundary', {
     const { arguments: browserArguments } = await commandLine.send(
       'Browser.getBrowserCommandLine',
     )
-    assert.equal(browserArguments.includes('--no-sandbox'), false)
+    assert.equal(areSandboxDisablingFlagsAbsent(browserArguments), true)
+    assert.equal(areBrowserSecurityRelaxingFlagsAbsent(browserArguments), true)
     await commandLine.detach()
   } finally {
     await browser?.close()

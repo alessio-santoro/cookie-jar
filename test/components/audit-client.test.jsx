@@ -67,7 +67,7 @@ describe('requestAudit', () => {
     })).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
   })
 
-  it('shows readable messages for request, busy, gateway, and timeout errors', async () => {
+  it('shows readable messages for request, rate-limit, gateway, and timeout errors', async () => {
     const cases = [
       {
         status: 400,
@@ -77,7 +77,19 @@ describe('requestAudit', () => {
       {
         status: 429,
         result: response(429, validAuditError),
-        expectedMessage: /another website check is running/i,
+        expectedMessage: /wait for the rate limit to reset/i,
+      },
+      {
+        status: 429,
+        result: response(429, {
+          error: { code: '429', message: 'Too Many Requests' },
+        }),
+        expectedMessage: /wait for the rate limit to reset/i,
+      },
+      {
+        status: 503,
+        result: response(503, validAuditError),
+        expectedMessage: /website checks are unavailable right now/i,
       },
       {
         status: 502,

@@ -135,6 +135,7 @@ test('fails closed in preview when the fixture URL is missing or non-canonical',
 test('routes only the exact fixture URL and constrains proxy egress to its origin', async () => {
   const mock = createMockBrowser()
   let networkOptions
+  let launchOptions
   const executor = createBrowserAuditExecutor({
     environment: PREVIEW_ENVIRONMENT,
     validateTarget: async (url) => url,
@@ -148,13 +149,18 @@ test('routes only the exact fixture URL and constrains proxy egress to its origi
         async close() {},
       }
     },
-    launchBrowser: async () => mock.browser,
+    launchBrowser: async (options) => {
+      launchOptions = options
+      return mock.browser
+    },
   })
 
   const report = await executor(FIXTURE_URL)
 
   assert.equal(report.finalUrl, FIXTURE_URL)
   assert.equal(networkOptions.allowedOrigin, 'https://cookiejar-audit-fixture.vercel.app')
+  assert.equal(launchOptions.chromiumSandbox, true)
+  assert.equal('args' in launchOptions, false)
   assert.deepEqual(mock.decisions, [
     ['continue', FIXTURE_URL],
     ['abort', 'https://cookiejar-audit-fixture.vercel.app/favicon.ico'],

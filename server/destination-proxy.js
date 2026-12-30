@@ -51,6 +51,7 @@ function fixtureOnlyError() {
 }
 
 function socketResponse(socket, status, code) {
+  if (socket.destroyed || !socket.writable || socket.writableEnded) return
   socket.end(
     `HTTP/1.1 ${status} ${STATUS_TEXT[status]}\r\n`
     + 'Content-Type: text/plain; charset=utf-8\r\n'
@@ -141,7 +142,21 @@ async function resolvedDestination(value, options, { websocket = false } = {}) {
   }
 }
 
-function createProxyHandler({ resolveHost, connect, onRejected, allowedOrigin }) {
+function reportSocketError(onSocketError, source, error) {
+  onSocketError?.({
+    source,
+    code: error?.code === 'EPIPE' ? 'EPIPE' : 'SOCKET_ERROR',
+  })
+}
+
+function createProxyHandler({
+  resolveHost,
+  connect,
+  requestHttp,
+  onRejected,
+  onSocketError,
+  allowedOrigin,
+}) {
   const options = { resolveHost, allowedOrigin }
   const reject = (value, code, { websocket = false } = {}) => {
     onRejected?.({
@@ -177,6 +192,8 @@ function createProxyHandler({ resolveHost, connect, onRejected, allowedOrigin })
         port,
         target,
         connect,
+        requestHttp,
+        onSocketError,
       })
       request.pipe(upstream)
     },
@@ -209,12 +226,23 @@ function createProxyHandler({ resolveHost, connect, onRejected, allowedOrigin })
         host: destination.address,
         port: destination.port,
       })
+      let tunnelEstablished = false
       client.once('close', () => upstream.destroy())
       upstream.once('close', () => client.destroy())
-      upstream.once('error', () => {
+      client.once('error', (error) => {
+        reportSocketError(onSocketError, 'CONNECT_CLIENT', error)
+        upstream.destroy()
+      })
+      upstream.once('error', (error) => {
+        reportSocketError(onSocketError, 'CONNECT_UPSTREAM', error)
+        if (tunnelEstablished || client.destroyed || !client.writable) {
+          client.destroy()
+          return
+        }
         socketResponse(client, 502, 'DESTINATION_UNAVAILABLE')
       })
       upstream.once('connect', () => {
+        tunnelEstablished = true
         client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
         if (head.length > 0) upstream.write(head)
         client.pipe(upstream)
@@ -250,7 +278,12 @@ function createProxyHandler({ resolveHost, connect, onRejected, allowedOrigin })
       })
       client.once('close', () => upstream.destroy())
       upstream.once('close', () => client.destroy())
-      upstream.once('error', () => {
+      client.once('error', (error) => {
+        reportSocketError(onSocketError, 'UPGRADE_CLIENT', error)
+        upstream.destroy()
+      })
+      upstream.once('error', (error) => {
+        reportSocketError(onSocketError, 'UPGRADE_UPSTREAM', error)
         socketResponse(client, 502, 'DESTINATION_UNAVAILABLE')
       })
       upstream.once('connect', () => {
@@ -267,29 +300,64 @@ function createHttpServerRequest(request, response, {
   port,
   target,
   connect,
+  requestHttp,
+  onSocketError,
 }) {
   const agent = new Agent({ keepAlive: false })
   agent.createConnection = () => connect({ host: address, port })
-  const upstream = createHttpRequest({
+  let upstream
+  let upstreamResponse
+  let closing = false
+  const closeExchange = () => {
+    if (closing) return
+    closing = true
+    upstreamResponse?.destroy()
+    upstream?.destroy()
+    agent.destroy()
+  }
+
+  upstream = requestHttp({
     host: address,
     port,
     method: request.method,
     path: `${target.pathname}${target.search}`,
     headers: requestHeaders(request, target),
     agent,
-  }, (upstreamResponse) => {
+  }, (responseStream) => {
+    if (closing) {
+      responseStream.destroy()
+      return
+    }
+
+    upstreamResponse = responseStream
+    upstreamResponse.once('error', (error) => {
+      if (closing) return
+      reportSocketError(onSocketError, 'HTTP_UPSTREAM_RESPONSE', error)
+      closeExchange()
+      if (!response.headersSent && !response.destroyed) {
+        responseText(response, 502, 'DESTINATION_UNAVAILABLE')
+      } else if (!response.destroyed) {
+        response.destroy()
+      }
+    })
     response.writeHead(upstreamResponse.statusCode, upstreamResponse.headers)
     upstreamResponse.pipe(response)
   })
   response.once('close', () => {
-    if (!response.writableFinished) upstream.destroy()
+    if (!response.writableFinished) closeExchange()
+  })
+  response.once('error', (error) => {
+    reportSocketError(onSocketError, 'HTTP_DOWNSTREAM_RESPONSE', error)
+    closeExchange()
   })
 
-  upstream.once('error', () => {
-    agent.destroy()
-    if (!response.headersSent) {
+  upstream.once('error', (error) => {
+    if (closing) return
+    reportSocketError(onSocketError, 'HTTP_UPSTREAM_REQUEST', error)
+    closeExchange()
+    if (!response.headersSent && !response.destroyed) {
       responseText(response, 502, 'DESTINATION_UNAVAILABLE')
-    } else {
+    } else if (!response.destroyed) {
       response.destroy()
     }
   })
@@ -301,7 +369,9 @@ export async function createDestinationProxy({
   socketPath,
   resolveHost,
   connect = connectTcp,
+  requestHttp = createHttpRequest,
   onRejected,
+  onSocketError,
   allowedOrigin,
 }) {
   if (typeof socketPath !== 'string' || socketPath.length === 0) {
@@ -313,8 +383,14 @@ export async function createDestinationProxy({
   if (typeof connect !== 'function') {
     throw new TypeError('connect must be a function.')
   }
+  if (typeof requestHttp !== 'function') {
+    throw new TypeError('requestHttp must be a function.')
+  }
   if (onRejected !== undefined && typeof onRejected !== 'function') {
     throw new TypeError('onRejected must be a function.')
+  }
+  if (onSocketError !== undefined && typeof onSocketError !== 'function') {
+    throw new TypeError('onSocketError must be a function.')
   }
   const normalizedAllowedOrigin = normalizeAllowedOrigin(allowedOrigin)
 
@@ -334,7 +410,9 @@ export async function createDestinationProxy({
   const trackedHandler = createProxyHandler({
     resolveHost,
     connect: trackedConnect,
+    requestHttp,
     onRejected: reportRejection,
+    onSocketError,
     allowedOrigin: normalizedAllowedOrigin,
   })
   const server = createHttpServer()

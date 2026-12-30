@@ -94,9 +94,9 @@ async function captureAudit(url, {
     try {
       browser = await launchBrowser({
         executablePath: network.executablePath,
-        args: chromium.args,
         env: network.environment,
         headless: true,
+        chromiumSandbox: true,
         timeout: 15000,
       })
     } catch {
@@ -239,7 +239,7 @@ async function captureAudit(url, {
   }
 }
 
-function getPreviewFixtureUrl(environment) {
+export function getPreviewFixtureUrl(environment) {
   if (environment.VERCEL_ENV !== 'preview') return null
 
   const configuredUrl = environment.COOKIEJAR_PREVIEW_FIXTURE_URL

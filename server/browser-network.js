@@ -248,6 +248,14 @@ export async function createBrowserNetworkBoundary({
       socketPath: proxySocketPath,
       allowedOrigin,
       onRejected: (rejection) => rejectedRequests.push(rejection),
+      onSocketError: environment.VERCEL === '1'
+        && environment.VERCEL_ENV === 'preview'
+        ? ({ source, code }) => {
+            process.stderr.write(`${JSON.stringify({
+              code: `PROXY_${source}_${code}`,
+            })}\n`)
+          }
+        : undefined,
     })
     const namespaceCommand = bundledHelper
       ? `${shellQuote(unsharePath)} --network --`

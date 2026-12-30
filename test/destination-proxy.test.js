@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { Duplex, PassThrough, Writable } from 'node:stream'
 import { createServer } from 'node:http'
 import { connect as connectTcp } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -169,6 +170,112 @@ test('proxies HTTP requests only to a validated, pinned public address', async (
   }
 })
 
+test('logs and closes an HTTP response exchange when its upstream stream gets EPIPE', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'cookiejar-proxy-http-epipe-'))
+  let upstreamRequest
+  let upstreamResponse
+  const socketErrors = []
+  const proxy = await createDestinationProxy({
+    socketPath: join(directory, 'proxy.sock'),
+    resolveHost: async () => [{
+      address: PUBLIC_TEST_ADDRESS,
+      family: 4,
+    }],
+    onSocketError: (event) => socketErrors.push(event),
+    requestHttp: (_options, onResponse) => {
+      upstreamRequest = new Writable({
+        write(_chunk, _encoding, callback) {
+          callback()
+        },
+      })
+      setImmediate(() => {
+        upstreamResponse = new PassThrough()
+        upstreamResponse.statusCode = 200
+        upstreamResponse.headers = { 'content-type': 'text/plain' }
+        onResponse(upstreamResponse)
+        setImmediate(() => {
+          upstreamResponse.emit('error', Object.assign(
+            new Error('simulated upstream response failure'),
+            { code: 'EPIPE' },
+          ))
+        })
+      })
+      return upstreamRequest
+    },
+  })
+
+  try {
+    const { response, socket } = await proxyRequest(
+      join(directory, 'proxy.sock'),
+      'GET http://site.test/ HTTP/1.1\r\nHost: site.test\r\n\r\n',
+      { waitForHeader: true },
+    )
+    if (!socket.destroyed) {
+      await new Promise((resolve) => socket.once('close', resolve))
+    }
+
+    assert.doesNotMatch(response, /simulated upstream response failure/)
+    assert.equal(upstreamRequest.destroyed, true)
+    assert.equal(upstreamResponse.destroyed, true)
+    assert.deepEqual(socketErrors, [{
+      source: 'HTTP_UPSTREAM_RESPONSE',
+      code: 'EPIPE',
+    }])
+  } finally {
+    await proxy.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('aborts the HTTP upstream when the downstream closes an incomplete response', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'cookiejar-proxy-http-abort-'))
+  let upstreamRequest
+  let upstreamResponse
+  const proxy = await createDestinationProxy({
+    socketPath: join(directory, 'proxy.sock'),
+    resolveHost: async () => [{
+      address: PUBLIC_TEST_ADDRESS,
+      family: 4,
+    }],
+    requestHttp: (_options, onResponse) => {
+      upstreamRequest = new Writable({
+        write(_chunk, _encoding, callback) {
+          callback()
+        },
+      })
+      setImmediate(() => {
+        upstreamResponse = new PassThrough()
+        upstreamResponse.statusCode = 200
+        upstreamResponse.headers = { 'content-type': 'text/plain' }
+        onResponse(upstreamResponse)
+        upstreamResponse.write('partial response')
+      })
+      return upstreamRequest
+    },
+  })
+
+  try {
+    const { response, socket } = await proxyRequest(
+      join(directory, 'proxy.sock'),
+      'GET http://site.test/ HTTP/1.1\r\nHost: site.test\r\n\r\n',
+      { waitForHeader: true },
+    )
+    assert.match(response, /^HTTP\/1\.1 200/)
+
+    if (!upstreamResponse.destroyed) {
+      const closed = new Promise((resolve) => upstreamResponse.once('close', resolve))
+      socket.destroy()
+      await closed
+    }
+
+    assert.equal(upstreamRequest.destroyed, true)
+    assert.equal(upstreamResponse.destroyed, true)
+  } finally {
+    await proxy.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 test('revalidates redirect and subresource destinations against fresh DNS answers', async () => {
   const fixture = await createFixture()
   let resolution = 0
@@ -245,6 +352,56 @@ test('applies the same policy to WebSocket upgrades and HTTPS CONNECT tunnels', 
     assert.deepEqual(fixture.requests, ['/socket'])
   } finally {
     await fixture.close()
+  }
+})
+
+test('does not write an HTTP error into an established CONNECT tunnel', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'cookiejar-proxy-tunnel-error-'))
+  let upstream
+  const socketErrors = []
+  const proxy = await createDestinationProxy({
+    socketPath: join(directory, 'proxy.sock'),
+    resolveHost: async () => [{
+      address: PUBLIC_TEST_ADDRESS,
+      family: 4,
+    }],
+    onSocketError: (event) => socketErrors.push(event),
+    connect: () => {
+      upstream = new Duplex({
+        read() {},
+        write(_chunk, _encoding, callback) {
+          callback()
+        },
+      })
+      setImmediate(() => upstream.emit('connect'))
+      return upstream
+    },
+  })
+
+  try {
+    const { response, socket } = await proxyRequest(
+      join(directory, 'proxy.sock'),
+      'CONNECT site.test:443 HTTP/1.1\r\nHost: site.test:443\r\n\r\n',
+      { waitForHeader: true },
+    )
+    assert.match(response, /^HTTP\/1\.1 200 Connection Established/)
+
+    const subsequentData = []
+    socket.on('data', (chunk) => subsequentData.push(chunk))
+    upstream.emit('error', Object.assign(new Error('simulated tunnel failure'), {
+      code: 'EPIPE',
+    }))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    assert.equal(Buffer.concat(subsequentData).length, 0)
+    assert.equal(socket.destroyed, true)
+    assert.deepEqual(socketErrors, [{
+      source: 'CONNECT_UPSTREAM',
+      code: 'EPIPE',
+    }])
+  } finally {
+    await proxy.close()
+    await rm(directory, { recursive: true, force: true })
   }
 })
 

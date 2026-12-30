@@ -3,6 +3,7 @@ import { fstatSync } from 'node:fs'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { connect } from 'node:net'
+import { getIsolatedChromiumArguments } from './chromium-arguments.js'
 
 const {
   COOKIEJAR_BROWSER_PATH: browserPath,
@@ -100,18 +101,7 @@ process.once('SIGINT', () => { void shutdown('SIGINT') })
 
 try {
   const proxyPort = await bridgeReady
-  const args = process.argv.slice(2).filter((argument) => (
-    !argument.startsWith('--proxy-server=')
-    && !argument.startsWith('--proxy-bypass-list=')
-    && argument !== '--no-sandbox'
-    && argument !== '--disable-setuid-sandbox'
-    && argument !== '--no-zygote'
-  ))
-  args.push(
-    `--proxy-server=http://127.0.0.1:${proxyPort}`,
-    '--proxy-bypass-list=<-loopback>',
-    '--disable-quic',
-  )
+  const args = getIsolatedChromiumArguments(process.argv.slice(2), proxyPort)
 
   const stdio = [0, 1, 2]
   for (let descriptor = 3; descriptor < 16; descriptor += 1) {

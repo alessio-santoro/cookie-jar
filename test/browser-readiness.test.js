@@ -7,7 +7,7 @@ import {
   getBrowserNetworkReadiness,
 } from '../server/browser-network.js'
 
-function invoke(handler, { method = 'GET', body } = {}) {
+async function invoke(handler, { method = 'GET', body } = {}) {
   const response = {
     headers: {},
     setHeader(name, value) {
@@ -17,7 +17,7 @@ function invoke(handler, { method = 'GET', body } = {}) {
       this.body = value
     },
   }
-  handler({ method, body }, response)
+  await handler({ method, body }, response)
   return response
 }
 
@@ -153,24 +153,100 @@ test('fails readiness if the isolated namespace has an external interface or rou
   })
 })
 
-test('serves readiness only in a Vercel preview and returns no environment details', () => {
+test('serves readiness only in a Vercel preview and returns no environment details', async () => {
   let inspections = 0
   const handler = createReadinessHandler({
     environment: { VERCEL: '1', VERCEL_ENV: 'preview' },
     inspectNetwork: () => {
       inspections += 1
-      return {
-        linux: true,
-        namespaceTools: true,
-        userNetworkNamespace: false,
-        loopbackSetup: false,
-      }
+      return { linux: true, namespaceTools: true, userNetworkNamespace: true, loopbackSetup: true }
+    },
+    inspectBrowser: async () => ({
+      chromiumSandboxActive: true,
+      sandboxDisablingFlagsAbsent: true,
+      browserSecurityFlagsAbsent: true,
+    }),
+    inspectProxy: async () => ({
+      fixtureRequestAllowed: true,
+      redirectRevalidated: true,
+      offFixtureBlocked: true,
+      webSocketBlocked: true,
+      privateDnsBlocked: true,
+      connectPolicyEnforced: true,
+      nonDefaultPortBlocked: true,
+    }),
+  })
+  const response = await invoke(handler)
+
+  assert.equal(response.statusCode, 200)
+  assert.equal(response.headers['Cache-Control'], 'no-store')
+  assert.deepEqual(JSON.parse(response.body), {
+    available: true,
+    checks: {
+      linux: true,
+      namespaceTools: true,
+      userNetworkNamespace: true,
+      loopbackSetup: true,
+      chromiumSandboxActive: true,
+      sandboxDisablingFlagsAbsent: true,
+      browserSecurityFlagsAbsent: true,
+      fixtureRequestAllowed: true,
+      redirectRevalidated: true,
+      offFixtureBlocked: true,
+      webSocketBlocked: true,
+      privateDnsBlocked: true,
+      connectPolicyEnforced: true,
+      nonDefaultPortBlocked: true,
     },
   })
-  const response = invoke(handler)
+  assert.doesNotMatch(response.body, /\/usr\/|VERCEL/)
+  assert.equal(inspections, 1)
+})
+
+test('does not inspect or run readiness outside a protected Vercel preview', async () => {
+  const handler = createReadinessHandler({
+    environment: { VERCEL: '1', VERCEL_ENV: 'production' },
+    inspectNetwork: () => {
+      throw new Error('Readiness must not run outside preview.')
+    },
+  })
+  const response = await invoke(handler)
+
+  assert.equal(response.statusCode, 404)
+  assert.deepEqual(JSON.parse(response.body), { error: 'Not found.' })
+})
+
+test('does not run the browser probe when namespace readiness fails', async () => {
+  let browserInspections = 0
+  const handler = createReadinessHandler({
+    environment: { VERCEL: '1', VERCEL_ENV: 'preview' },
+    inspectNetwork: () => ({
+      linux: true,
+      namespaceTools: true,
+      userNetworkNamespace: false,
+      loopbackSetup: false,
+    }),
+    inspectBrowser: async () => {
+      browserInspections += 1
+      return {
+        chromiumSandboxActive: true,
+        sandboxDisablingFlagsAbsent: true,
+        browserSecurityFlagsAbsent: true,
+      }
+    },
+    inspectProxy: async () => ({
+      fixtureRequestAllowed: true,
+      redirectRevalidated: true,
+      offFixtureBlocked: true,
+      webSocketBlocked: true,
+      privateDnsBlocked: true,
+      connectPolicyEnforced: true,
+      nonDefaultPortBlocked: true,
+    }),
+  })
+  const response = await invoke(handler)
 
   assert.equal(response.statusCode, 503)
-  assert.equal(response.headers['Cache-Control'], 'no-store')
   assert.deepEqual(JSON.parse(response.body), {
     available: false,
     checks: {
@@ -178,26 +254,22 @@ test('serves readiness only in a Vercel preview and returns no environment detai
       namespaceTools: true,
       userNetworkNamespace: false,
       loopbackSetup: false,
+      chromiumSandboxActive: false,
+      sandboxDisablingFlagsAbsent: false,
+      browserSecurityFlagsAbsent: false,
+      fixtureRequestAllowed: false,
+      redirectRevalidated: false,
+      offFixtureBlocked: false,
+      webSocketBlocked: false,
+      privateDnsBlocked: false,
+      connectPolicyEnforced: false,
+      nonDefaultPortBlocked: false,
     },
   })
-  assert.doesNotMatch(response.body, /\/usr\/|VERCEL/)
-  assert.equal(inspections, 1)
+  assert.equal(browserInspections, 0)
 })
 
-test('does not inspect or run readiness outside a protected Vercel preview', () => {
-  const handler = createReadinessHandler({
-    environment: { VERCEL: '1', VERCEL_ENV: 'production' },
-    inspectNetwork: () => {
-      throw new Error('Readiness must not run outside preview.')
-    },
-  })
-  const response = invoke(handler)
-
-  assert.equal(response.statusCode, 404)
-  assert.deepEqual(JSON.parse(response.body), { error: 'Not found.' })
-})
-
-test('does not accept an audit request through the readiness endpoint', () => {
+test('does not accept an audit request through the readiness endpoint', async () => {
   let inspections = 0
   const handler = createReadinessHandler({
     environment: { VERCEL: '1', VERCEL_ENV: 'preview' },
@@ -205,8 +277,11 @@ test('does not accept an audit request through the readiness endpoint', () => {
       inspections += 1
       return { linux: true }
     },
+    inspectBrowser: async () => {
+      throw new Error('Browser inspection must not run for a non-GET request.')
+    },
   })
-  const response = invoke(handler, {
+  const response = await invoke(handler, {
     method: 'POST',
     body: { url: 'https://example.com/' },
   })
